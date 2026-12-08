@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from .corpus_engineering import compute_content_hash
 from .faiss_index import FaissCaseIndex
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -16,12 +17,24 @@ DATA_FILES = [
     (BASE_DIR / "dataset" / "expanded_cases.json", "en"),
 ]
 MODEL_NAME = "sentence-transformers/all-mpnet-base-v2"
+# Persistent index storage (outside the source tree; gitignored)
+INDEX_DIR = BASE_DIR / ".index_cache"
+INDEX_VERSION_FILE = INDEX_DIR / "index_version.json"
+INDEX_FAISS_FILE = INDEX_DIR / "cases_index.faiss"
+INDEX_EMBEDDINGS_FILE = INDEX_DIR / "cases_embeddings.npy"
+INDEX_CASES_FILE = INDEX_DIR / "cases.json"
 
 logger = logging.getLogger(__name__)
 
 
 class SemanticSearchEngine:
-    """Loads multilingual legal cases and provides semantic retrieval."""
+    """Loads multilingual legal cases and provides semantic retrieval.
+
+    Supports a persistent FAISS index that is saved to disk after the first
+    build and reused on subsequent startups, avoiding redundant embedding
+    generation. The cache is versioned by model name, embedding dimension,
+    and corpus content hash; a mismatch triggers a full rebuild.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -36,6 +49,9 @@ class SemanticSearchEngine:
         # Retrieval result cache: (canonical_query, top_k) -> hits
         self._retrieval_cache: Dict[tuple, List[Dict]] = {}
         self._cache_max_size = 1000
+        # Persistent index metadata
+        self._index_version: Optional[str] = None
+        self._corpus_hash: Optional[str] = None
 
     @property
     def model_error(self):
@@ -74,6 +90,8 @@ class SemanticSearchEngine:
 
         searchable_text = " ".join(chunk for chunk in searchable_chunks if chunk).strip()
 
+        content_hash = compute_content_hash(case)
+
         return {
             "id": f"{source}:{idx}",
             "language": language,
@@ -89,6 +107,16 @@ class SemanticSearchEngine:
             "helplines": case.get("helplines", []),
             "descriptions": descriptions,
             "searchable_text": searchable_text,
+            "content_hash": content_hash,
+            "provenance": {
+                "source_name": source,
+                "source_url": None,
+                "license": None,
+                "extraction_status": "synthetic",  # Corpus is template-generated; no real legal documents
+                "document_id": f"{source}:{idx}",
+                "content_hash": content_hash,
+                "language": language,
+            },
             "raw": case,
         }
 
@@ -126,10 +154,133 @@ class SemanticSearchEngine:
             self._model_error = str(exc)
             return None
 
+    def _compute_corpus_hash(self, cases: List[Dict]) -> str:
+        """Compute a content hash over all case searchable texts for index versioning."""
+        h = hashlib.sha256()
+        for case in sorted(cases, key=lambda c: str(c.get("id", ""))):
+            h.update(str(c.get("id", "")).encode("utf-8"))
+            h.update(str(c.get("searchable_text", "")).encode("utf-8"))
+        return h.hexdigest()
+
+    def _compute_index_version(self, dim: int, corpus_hash: str) -> str:
+        """Build a version string identifying index contents."""
+        return f"{MODEL_NAME}:{dim}:{corpus_hash}"
+
     def _build_embeddings(self, model, cases: List[Dict]):
         corpus = [c["searchable_text"] for c in cases]
         vectors = model.encode(corpus, convert_to_numpy=True, normalize_embeddings=True)
         return np.asarray(vectors, dtype="float32")
+
+    def _save_index(self, cases: List[Dict], embeddings: np.ndarray) -> None:
+        """Persist the FAISS index, embeddings, cases, and version metadata to disk."""
+        try:
+            INDEX_DIR.mkdir(parents=True, exist_ok=True)
+
+            # Save FAISS index using the faiss library directly.
+            try:
+                import faiss  # type: ignore
+
+                if self._index is not None and self._index._index is not None:
+                    faiss.write_index(self._index._index, str(INDEX_FAISS_FILE))
+            except Exception:
+                # FAISS not available or index not built; skip binary index save.
+                pass
+
+            # Save embeddings and cases as portable formats.
+            np.save(str(INDEX_EMBEDDINGS_FILE), embeddings)
+            with open(INDEX_CASES_FILE, "w", encoding="utf-8") as f:
+                json.dump(cases, f, ensure_ascii=False, indent=2)
+
+            # Save version metadata.
+            corpus_hash = self._compute_corpus_hash(cases)
+            version = self._compute_index_version(embeddings.shape[1], corpus_hash)
+            version_data = {
+                "model_name": MODEL_NAME,
+                "dimension": int(embeddings.shape[1]),
+                "corpus_hash": corpus_hash,
+                "index_version": version,
+                "n_cases": len(cases),
+            }
+            with open(INDEX_VERSION_FILE, "w", encoding="utf-8") as f:
+                json.dump(version_data, f, indent=2)
+
+            self._index_version = version
+            self._corpus_hash = corpus_hash
+            logger.info(
+                "semantic_engine: index_saved n_cases=%s dim=%s version=%s",
+                len(cases),
+                embeddings.shape[1],
+                version,
+            )
+        except Exception as exc:
+            logger.warning("semantic_engine: index_save_failed error=%s", str(exc))
+
+    def _load_index(self) -> bool:
+        """Load a previously persisted index from disk.
+
+        Returns True if a valid, version-matching index was loaded; False
+        otherwise (caller should rebuild from scratch).
+        """
+        try:
+            if not (
+                INDEX_VERSION_FILE.exists()
+                and INDEX_EMBEDDINGS_FILE.exists()
+                and INDEX_CASES_FILE.exists()
+            ):
+                return False
+
+            # Load version metadata and check compatibility.
+            with open(INDEX_VERSION_FILE, "r", encoding="utf-8") as f:
+                version_data = json.load(f)
+
+            saved_model = version_data.get("model_name")
+            saved_dim = version_data.get("dimension")
+            saved_corpus_hash = version_data.get("corpus_hash")
+
+            if saved_model != MODEL_NAME:
+                logger.info(
+                    "semantic_engine: index_version_mismatch model=%s saved=%s",
+                    MODEL_NAME,
+                    saved_model,
+                )
+                return False
+
+            # Compute current corpus hash to verify the corpus hasn't changed.
+            cases = self._load_cases()
+            current_hash = self._compute_corpus_hash(cases)
+            if saved_corpus_hash != current_hash:
+                logger.info(
+                    "semantic_engine: index_corpus_hash_mismatch saved=%s current=%s",
+                    saved_corpus_hash,
+                    current_hash,
+                )
+                return False
+
+            # Load cases and embeddings.
+            with open(INDEX_CASES_FILE, "r", encoding="utf-8") as f:
+                loaded_cases = json.load(f)
+            embeddings = np.load(str(INDEX_EMBEDDINGS_FILE))
+
+            # Rebuild the FAISS index from saved embeddings.
+            index = FaissCaseIndex(embeddings.shape[1])
+            index.build(embeddings)
+
+            self._cases = loaded_cases
+            self._embeddings = embeddings
+            self._index = index
+            self._index_version = version_data.get("index_version")
+            self._corpus_hash = current_hash
+            self._ready = True
+            logger.info(
+                "semantic_engine: index_loaded n_cases=%s dim=%s version=%s",
+                len(loaded_cases),
+                embeddings.shape[1],
+                self._index_version,
+            )
+            return True
+        except Exception as exc:
+            logger.warning("semantic_engine: index_load_failed error=%s", str(exc))
+            return False
 
     def ensure_ready(self) -> None:
         if self._ready:
@@ -137,6 +288,10 @@ class SemanticSearchEngine:
 
         with self._lock:
             if self._ready:
+                return
+
+            # Try to load a persisted index first (avoids re-embedding).
+            if self._load_index():
                 return
 
             cases = self._load_cases()
@@ -160,6 +315,8 @@ class SemanticSearchEngine:
             self._embeddings = embeddings
             self._index = index
             self._ready = True
+            # Persist the freshly built index for future startups.
+            self._save_index(cases, embeddings)
             logger.info("semantic_engine: embeddings_ready count=%s dim=%s", len(cases), embeddings.shape[1])
 
     def keyword_search(self, query_terms: List[str], top_k: int = 5) -> List[Dict]:

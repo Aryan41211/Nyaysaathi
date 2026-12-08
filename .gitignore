@@ -111,3 +111,4 @@ temp/
 .eslintcache
 .stylelintcache
 .aider*
+.index_cache/
