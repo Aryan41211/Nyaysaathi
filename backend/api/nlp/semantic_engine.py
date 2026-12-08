@@ -158,8 +158,8 @@ class SemanticSearchEngine:
         """Compute a content hash over all case searchable texts for index versioning."""
         h = hashlib.sha256()
         for case in sorted(cases, key=lambda c: str(c.get("id", ""))):
-            h.update(str(c.get("id", "")).encode("utf-8"))
-            h.update(str(c.get("searchable_text", "")).encode("utf-8"))
+            h.update(str(case.get("id", "")).encode("utf-8"))
+            h.update(str(case.get("searchable_text", "")).encode("utf-8"))
         return h.hexdigest()
 
     def _compute_index_version(self, dim: int, corpus_hash: str) -> str:
