@@ -1,0 +1,58 @@
+[
+  {
+    "query": "kabja zameen mera dhokha se liya",
+    "normalized_expected": "encroachment land my fraud taken",
+    "relevant_ids": ["case_001", "case_005"],
+    "candidate_ids_baseline": ["case_003", "case_001", "case_007"],
+    "candidate_ids_treatment": ["case_001", "case_005", "case_003"]
+  },
+  {
+    "query": "salary nahi mila employer ne",
+    "normalized_expected": "salary not paid employer",
+    "relevant_ids": ["case_010"],
+    "candidate_ids_baseline": ["case_002", "case_010", "case_008"],
+    "candidate_ids_treatment": ["case_010", "case_002", "case_008"]
+  },
+  {
+    "query": "dahej talaq marpeet thana",
+    "normalized_expected": "dowry divorce assault police station",
+    "relevant_ids": ["case_020"],
+    "candidate_ids_baseline": ["case_015", "case_020", "case_003"],
+    "candidate_ids_treatment": ["case_020", "case_015", "case_003"]
+  },
+  {
+    "query": "upi fraud cyber thagi otp",
+    "normalized_expected": "upi scam cyber fraud otp",
+    "relevant_ids": ["case_030", "case_031"],
+    "candidate_ids_baseline": ["case_031", "case_005", "case_030"],
+    "candidate_ids_treatment": ["case_030", "case_031", "case_005"]
+  },
+  {
+    "query": "ration card aadhaar pension roka",
+    "normalized_expected": "food subsidy card national ID pension stopped",
+    "relevant_ids": ["case_040"],
+    "candidate_ids_baseline": ["case_040", "case_009", "case_012"],
+    "candidate_ids_treatment": ["case_040", "case_009", "case_012"]
+  },
+  {
+    "query": "normal english query without hinglish",
+    "normalized_expected": "normal english query without hinglish",
+    "relevant_ids": ["case_050"],
+    "candidate_ids_baseline": ["case_050", "case_001"],
+    "candidate_ids_treatment": ["case_050", "case_001"]
+  },
+  {
+    "query": "theft chori property land",
+    "normalized_expected": "theft theft property land",
+    "relevant_ids": ["case_060"],
+    "candidate_ids_baseline": ["case_005", "case_060"],
+    "candidate_ids_treatment": ["case_060", "case_005"]
+  },
+  {
+    "query": "negation test not paid salary",
+    "normalized_expected": "negation test not paid salary",
+    "relevant_ids": ["case_070"],
+    "candidate_ids_baseline": ["case_001", "case_070"],
+    "candidate_ids_treatment": ["case_070", "case_001"]
+  }
+]
