@@ -282,6 +282,31 @@ class SemanticSearchEngine:
             logger.warning("semantic_engine: index_load_failed error=%s", str(exc))
             return False
 
+    def _index_compatible(self) -> tuple[bool, str, dict]:
+        """Validate the loaded index against the current configuration.
+
+        Returns (compatible, reason, details). When no embeddings are loaded
+        (lexical fallback mode), compatibility is trivially true.
+        """
+        if self._embeddings is None:
+            return True, "lexical fallback, no index", {}
+
+        from .index_compat import check_index_compatibility
+
+        version_data = {
+            "model_name": MODEL_NAME,
+            "dimension": self._embeddings.shape[1],
+            "corpus_hash": self._corpus_hash or "",
+            "index_version": self._index_version or "",
+            "n_cases": len(self._cases),
+        }
+        return check_index_compatibility(
+            version_data,
+            current_model=MODEL_NAME,
+            current_dimension=self._embeddings.shape[1],
+            current_corpus_hash=self._corpus_hash or "",
+        )
+
     def ensure_ready(self) -> None:
         if self._ready:
             return
@@ -292,6 +317,15 @@ class SemanticSearchEngine:
 
             # Try to load a persisted index first (avoids re-embedding).
             if self._load_index():
+                compatible, reason, details = self._index_compatible()
+                if not compatible:
+                    logger.warning(
+                        "semantic_engine: index_incompatible reason=%s details=%s",
+                        reason,
+                        details,
+                    )
+                    self._ready = False
+                    return
                 return
 
             cases = self._load_cases()
@@ -314,6 +348,15 @@ class SemanticSearchEngine:
             self._cases = cases
             self._embeddings = embeddings
             self._index = index
+            compatible, reason, details = self._index_compatible()
+            if not compatible:
+                logger.warning(
+                    "semantic_engine: index_incompatible reason=%s details=%s",
+                    reason,
+                    details,
+                )
+                self._ready = False
+                return
             self._ready = True
             # Persist the freshly built index for future startups.
             self._save_index(cases, embeddings)
