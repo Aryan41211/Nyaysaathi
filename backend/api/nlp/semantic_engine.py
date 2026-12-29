@@ -52,6 +52,10 @@ class SemanticSearchEngine:
         # Persistent index metadata
         self._index_version: Optional[str] = None
         self._corpus_hash: Optional[str] = None
+        # Stable document identity: case_id -> FAISS index position.
+        # Ensures that reordering the catalog without reordering vectors
+        # is detected rather than silently serving wrong results.
+        self._id_to_position: dict[str, int] = {}
 
     @property
     def model_error(self):
@@ -266,6 +270,9 @@ class SemanticSearchEngine:
             index.build(embeddings)
 
             self._cases = loaded_cases
+            self._id_to_position = {
+                c.get("id"): i for i, c in enumerate(loaded_cases) if c.get("id")
+            }
             self._embeddings = embeddings
             self._index = index
             self._index_version = version_data.get("index_version")
@@ -334,6 +341,9 @@ class SemanticSearchEngine:
 
             if not cases or model is None:
                 self._cases = cases
+                self._id_to_position = {
+                    c.get("id"): i for i, c in enumerate(cases) if c.get("id")
+                }
                 self._embeddings = None
                 self._index = None
                 self._ready = True
@@ -346,6 +356,9 @@ class SemanticSearchEngine:
             index.build(embeddings)
 
             self._cases = cases
+            self._id_to_position = {
+                c.get("id"): i for i, c in enumerate(cases) if c.get("id")
+            }
             self._embeddings = embeddings
             self._index = index
             compatible, reason, details = self._index_compatible()
@@ -442,8 +455,24 @@ class SemanticSearchEngine:
         hits = []
         for idx, score in zip(result.indices.tolist(), result.scores.tolist()):
             if 0 <= idx < len(self._cases):
+                case = self._cases[idx]
+                # Stable document identity: verify the case at this FAISS
+                # position is the one we expect. If the catalog was reordered
+                # without reordering vectors, position idx may now hold a
+                # different case ID — reject rather than silently serve wrong
+                # results.
+                expected_id = case.get("id")
+                if expected_id is not None:
+                    recorded_pos = self._id_to_position.get(expected_id)
+                    if recorded_pos is not None and recorded_pos != idx:
+                        logger.warning(
+                            "semantic_engine: identity_mismatch "
+                            "case_id=%s expected_position=%s actual_position=%s",
+                            expected_id, recorded_pos, idx,
+                        )
+                        continue
                 hits.append({
-                    "case": self._cases[idx],
+                    "case": case,
                     "semantic_score": float(max(0.0, min(1.0, score))),
                 })
 
