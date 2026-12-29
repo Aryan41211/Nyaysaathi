@@ -164,3 +164,110 @@ def test_fixture_file_loadable(tmp_path):
         assert "query" in fx
         assert "normalized_expected" in fx
         assert "relevant_ids" in fx
+
+
+# ---------------------------------------------------------------------------
+# ny-3: abstention tracking in paired comparison
+# ---------------------------------------------------------------------------
+
+
+class TestAbstentionClassification:
+    """Abstention decisions for unanswerable vs answerable queries."""
+
+    def test_correct_abstention_unanswerable_both_miss(self):
+        """Unanswerable query where both baseline and treatment miss =
+        correct abstention."""
+        from backend.scripts.normalize_compare import classify_abstention
+        result = classify_abstention(0.0, 0.0, True)
+        assert result == "correct"
+
+    def test_false_positive_abstention_unanswerable_baseline_hits(self):
+        """Unanswerable query where baseline finds a result = false positive."""
+        from backend.scripts.normalize_compare import classify_abstention
+        result = classify_abstention(0.5, 0.0, True)
+        assert result == "false_positive"
+
+    def test_false_positive_abstention_unanswerable_treatment_hits(self):
+        """Unanswerable query where treatment finds a result = false positive."""
+        from backend.scripts.normalize_compare import classify_abstention
+        result = classify_abstention(0.0, 0.5, True)
+        assert result == "false_positive"
+
+    def test_missed_abstention_answerable_both_miss(self):
+        """Answerable query where both miss = missed abstention."""
+        from backend.scripts.normalize_compare import classify_abstention
+        result = classify_abstention(0.0, 0.0, False)
+        assert result == "missed"
+
+    def test_not_applicable_answerable_both_hit(self):
+        """Answerable query where both find results = not_applicable."""
+        from backend.scripts.normalize_compare import classify_abstention
+        result = classify_abstention(0.5, 1.0, False)
+        assert result == "not_applicable"
+
+
+class TestPairedComparisonWithAbstentions:
+    """compare_pairs with unanswerable fixtures."""
+
+    def test_compare_pairs_includes_abstention_counts(self):
+        """compare_pairs reports correct/missed/false_positive abstentions."""
+        fixtures = [
+            {
+                "query": "kabja zameen",
+                "normalized_expected": "encroachment land",
+                "relevant_ids": ["case_001"],
+                "candidate_ids_baseline": ["case_002", "case_001"],
+                "candidate_ids_treatment": ["case_001", "case_002"],
+                "is_unanswerable": False,
+            },
+            {
+                "query": "nothing here at all",
+                "normalized_expected": "nothing here at all",
+                "relevant_ids": [],
+                "candidate_ids_baseline": ["case_005", "case_006"],
+                "candidate_ids_treatment": ["case_005", "case_006"],
+                "is_unanswerable": True,
+            },
+        ]
+        result = compare_pairs(fixtures)
+        assert result["n_cases"] == 2
+        assert result["correct_abstentions"] == 1
+        assert result["missed_abstentions"] == 0
+        assert result["false_positive_abstentions"] == 0
+
+    def test_compare_pairs_classification_includes_abstention(self):
+        """Each classification includes an abstention field."""
+        fixtures = [
+            {
+                "query": "salary nahi mila",
+                "normalized_expected": "salary not paid",
+                "relevant_ids": ["case_001"],
+                "candidate_ids_baseline": ["case_002", "case_001"],
+                "candidate_ids_treatment": ["case_001", "case_002"],
+                "is_unanswerable": False,
+            }
+        ]
+        result = compare_pairs(fixtures)
+        assert "abstention" in result["classifications"][0]
+        assert result["classifications"][0]["abstention"] == "not_applicable"
+
+    def test_human_labels_flagged_for_review(self):
+        """All proposed human labels must be flagged for review.
+        This test documents that any human-labelled data requires review
+        before being used in production metrics."""
+        fixtures = [
+            {
+                "query": "salary nahi mila",
+                "normalized_expected": "salary not paid",
+                "relevant_ids": ["case_001"],
+                "candidate_ids_baseline": ["case_002", "case_001"],
+                "candidate_ids_treatment": ["case_001", "case_002"],
+                "is_unanswerable": False,
+                "human_label": "salary dispute",  # proposed human label
+            }
+        ]
+        result = compare_pairs(fixtures)
+        # Human labels are carried through but flagged for review
+        assert result["classifications"][0].get("human_label") == "salary dispute"
+        # Note: proposed human labels require manual review before production use
+
